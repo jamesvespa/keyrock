@@ -6,11 +6,48 @@ trading pair, merges their order books, and streams the **spread + top-10 bids
 [`proto/orderbook.proto`](proto/orderbook.proto)), on every change of either
 book.
 
+```mermaid
+flowchart LR
+    BN["Binance wss<br/>depth20 snapshot / 100 ms"]
+    BS["Bitstamp wss<br/>order_book snapshot / change"]
+
+    subgraph SRV["server · one tokio process"]
+        direction LR
+        subgraph INT["integer domain · u64 ticks ×1e-8 · no floats · no locks · no per-frame alloc"]
+            direction LR
+            FB["binance feed task<br/>parse → u64 · ≈2.9 µs<br/>reconnect + backoff"]
+            FS["bitstamp feed task<br/>parse → u64 · ≈36 µs<br/>keeps best 20 of 100"]
+            WB(["watch · latest BookSnapshot"])
+            WS(["watch · latest BookSnapshot"])
+            MG["merger task<br/>latest book per venue<br/>merge → top 10 · ≈66 ns<br/>spread · skip unchanged<br/>staleness watchdog"]
+        end
+        WO(["watch · latest Summary"])
+        G["gRPC · tonic<br/>BookSummary → stream Summary"]
+    end
+
+    C1["TUI client"]
+    C2["grpcurl"]
+    C3["any gRPC client"]
+
+    BN -->|wss| FB
+    BS -->|wss| FS
+    FB -->|"BookSnapshot · None on disconnect"| WB
+    FS -->|"BookSnapshot · None on disconnect"| WS
+    WB -->|latest only| MG
+    WS -->|latest only| MG
+    MG -->|"u64 → f64 · Summary, on change only"| WO
+    WO --> G
+    G -->|"stream · latest-wins per subscriber"| C1
+    G --> C2
+    G --> C3
+
+    classDef ext stroke-dasharray: 5 5;
+    class BN,BS,C1,C2,C3 ext
 ```
- Binance WS ──▶ feed task ──watch──▶
-                                     merger task ──watch──▶ gRPC BookSummary stream(s)
- Bitstamp WS ─▶ feed task ──watch──▶
-```
+
+Every hop is a single-writer task handing the latest value through a one-slot
+`tokio::sync::watch` channel; floats and per-update allocation exist only past
+the merger, at the proto boundary.
 
 ## Running it
 
