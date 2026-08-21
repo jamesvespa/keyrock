@@ -28,6 +28,10 @@ pub type FeedTx = watch::Sender<Option<BookSnapshot>>;
 pub type FeedRx = watch::Receiver<Option<BookSnapshot>>;
 
 /// Outcome of parsing one websocket text frame.
+///
+/// `Book` is ~1 KB but lives only on the stack for one hop; boxing it would
+/// trade that memcpy for a per-frame heap allocation.
+#[allow(clippy::large_enum_variant)]
 pub enum FeedEvent {
     Book(BookSnapshot),
     /// Protocol chatter (subscription acks, heartbeats).
@@ -173,11 +177,7 @@ where
 }
 
 /// Build a tagged [`BookSnapshot`] from raw parsed sides.
-pub fn snapshot_from(
-    exchange: Exchange,
-    bids: &[RawLevel],
-    asks: &[RawLevel],
-) -> BookSnapshot {
+pub fn snapshot_from(exchange: Exchange, bids: &[RawLevel], asks: &[RawLevel]) -> BookSnapshot {
     let mut snap = BookSnapshot::default();
     snap.bids.extend(bids.iter().map(|l| l.tag(exchange)));
     snap.asks.extend(asks.iter().map(|l| l.tag(exchange)));

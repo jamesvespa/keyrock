@@ -112,10 +112,11 @@ impl BookSnapshot {
     /// a malformed frame ever violates that, so the merge invariant holds.
     pub fn ensure_sorted(&mut self) {
         if !self.bids.windows(2).all(|w| w[0].price >= w[1].price) {
-            self.bids.sort_unstable_by(|a, b| b.price.cmp(&a.price));
+            self.bids
+                .sort_unstable_by_key(|l| std::cmp::Reverse(l.price));
         }
         if !self.asks.windows(2).all(|w| w[0].price <= w[1].price) {
-            self.asks.sort_unstable_by(|a, b| a.price.cmp(&b.price));
+            self.asks.sort_unstable_by_key(|l| l.price);
         }
     }
 }

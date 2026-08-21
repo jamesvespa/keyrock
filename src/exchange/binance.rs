@@ -69,7 +69,10 @@ mod tests {
             fixed_to_f64(snap.bids[0].price.0),
             price_str.parse::<f64>().unwrap()
         );
-        assert_eq!(snap.bids[0].price, Px(crate::types::parse_fixed(price_str).unwrap()));
+        assert_eq!(
+            snap.bids[0].price,
+            Px(crate::types::parse_fixed(price_str).unwrap())
+        );
     }
 
     #[test]

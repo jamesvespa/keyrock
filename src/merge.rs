@@ -121,8 +121,16 @@ mod tests {
 
     #[test]
     fn merges_interleaved_levels_best_first() {
-        let binance = snapshot(&[(100, 1), (98, 1)], &[(101, 1), (103, 1)], Exchange::Binance);
-        let bitstamp = snapshot(&[(99, 1), (97, 1)], &[(102, 1), (104, 1)], Exchange::Bitstamp);
+        let binance = snapshot(
+            &[(100, 1), (98, 1)],
+            &[(101, 1), (103, 1)],
+            Exchange::Binance,
+        );
+        let bitstamp = snapshot(
+            &[(99, 1), (97, 1)],
+            &[(102, 1), (104, 1)],
+            Exchange::Bitstamp,
+        );
 
         let merged = merge(&[&binance, &bitstamp]);
 

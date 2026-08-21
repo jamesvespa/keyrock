@@ -74,13 +74,16 @@ pub async fn run_merger(a: FeedRx, b: FeedRx, out: SummaryTx, staleness: Duratio
         }
 
         let now = Instant::now();
-        let books = [
-            feeds[0].book(now, staleness),
-            feeds[1].book(now, staleness),
-        ];
+        let books = [feeds[0].book(now, staleness), feeds[1].book(now, staleness)];
         let refs: Vec<&BookSnapshot> = books.iter().flatten().collect();
         let summary = to_summary(&merge(&refs));
 
+        // Don't publish the empty book at startup — subscribers wait for real
+        // data. (Becoming empty after having data is a real event: it tells
+        // subscribers the liquidity they saw is gone.)
+        if last_published.is_none() && summary.bids.is_empty() && summary.asks.is_empty() {
+            continue;
+        }
         // watch notifies on every send; skip no-op publishes so subscribers
         // only wake on actual book changes (and staleness ticks stay silent).
         if last_published.as_ref() != Some(&summary) {
@@ -133,7 +136,7 @@ mod tests {
     fn summary_converts_fixed_point_exactly() {
         let mut snap = BookSnapshot::default();
         snap.bids.push(Level {
-            price: Px(6_823_311), // 0.06823311
+            price: Px(6_823_311),  // 0.06823311
             qty: Qty(150_000_000), // 1.5
             exchange: Exchange::Binance,
         });

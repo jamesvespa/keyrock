@@ -86,7 +86,8 @@ mod tests {
 
     #[test]
     fn ignores_protocol_chatter() {
-        let ack = r#"{"event":"bts:subscription_succeeded","channel":"order_book_ethbtc","data":{}}"#;
+        let ack =
+            r#"{"event":"bts:subscription_succeeded","channel":"order_book_ethbtc","data":{}}"#;
         assert!(matches!(Bitstamp::parse(ack), Ok(FeedEvent::Ignore)));
     }
 

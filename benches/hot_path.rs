@@ -4,7 +4,9 @@
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 
-use orderbook_aggregator::exchange::{binance::Binance, bitstamp::Bitstamp, ExchangeFeed, FeedEvent};
+use orderbook_aggregator::exchange::{
+    binance::Binance, bitstamp::Bitstamp, ExchangeFeed, FeedEvent,
+};
 use orderbook_aggregator::merge::merge;
 use orderbook_aggregator::types::BookSnapshot;
 
@@ -17,7 +19,8 @@ fn book(text: &str, parse: fn(&str) -> Result<FeedEvent, serde_json::Error>) -> 
 
 fn benches(c: &mut Criterion) {
     let binance_frame = std::fs::read_to_string("tests/fixtures/binance_depth20.json").unwrap();
-    let bitstamp_frame = std::fs::read_to_string("tests/fixtures/bitstamp_order_book.json").unwrap();
+    let bitstamp_frame =
+        std::fs::read_to_string("tests/fixtures/bitstamp_order_book.json").unwrap();
     let binance_book = book(&binance_frame, Binance::parse);
     let bitstamp_book = book(&bitstamp_frame, Bitstamp::parse);
 
