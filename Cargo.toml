@@ -1,0 +1,52 @@
+[package]
+name = "orderbook-aggregator"
+version = "0.1.0"
+edition = "2021"
+description = "Streams a combined Binance + Bitstamp order book (spread, top-10 bids/asks) over gRPC"
+license = "MIT"
+default-run = "server"
+
+[lib]
+name = "orderbook_aggregator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "client"
+path = "src/bin/client.rs"
+
+[dependencies]
+arrayvec = "0.7"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+prost = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tonic = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# TUI client only
+crossterm = { version = "0.28", features = ["event-stream"] }
+ratatui = "0.29"
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "hot_path"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
