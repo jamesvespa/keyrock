@@ -20,6 +20,11 @@ pub struct Config {
     /// this many seconds (guards against silently hung connections)
     #[arg(long, default_value_t = 10)]
     pub staleness_secs: u64,
+
+    /// Latest-value handoff between pipeline tasks: `watch`
+    /// (tokio::sync::watch) or `arcswap` (ArcSwap + Notify, lock-free reads)
+    #[arg(long, value_enum, default_value = "watch")]
+    pub handoff: crate::handoff::Kind,
 }
 
 fn parse_symbol(s: &str) -> Result<String, String> {
@@ -37,6 +42,15 @@ mod tests {
     fn normalises_symbol_case() {
         let config = Config::parse_from(["server", "--symbol", "ETHBTC"]);
         assert_eq!(config.symbol, "ethbtc");
+    }
+
+    #[test]
+    fn parses_handoff_kind() {
+        use crate::handoff::Kind;
+        assert_eq!(Config::parse_from(["server"]).handoff, Kind::Watch);
+        let config = Config::parse_from(["server", "--handoff", "arcswap"]);
+        assert_eq!(config.handoff, Kind::ArcSwap);
+        assert!(Config::try_parse_from(["server", "--handoff", "bogus"]).is_err());
     }
 
     #[test]

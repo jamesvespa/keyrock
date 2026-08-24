@@ -1,7 +1,7 @@
 //! tonic implementation of the `OrderbookAggregator` service.
 //!
 //! Each `BookSummary` subscriber gets a stream backed by the merger's output
-//! `watch` channel: the current book is delivered immediately on subscribe,
+//! handoff channel: the current book is delivered immediately on subscribe,
 //! then every change thereafter. If a subscriber reads slowly, intermediate
 //! updates are conflated away rather than queued — it always receives the
 //! latest book next.
@@ -9,7 +9,6 @@
 use std::pin::Pin;
 
 use futures::{Stream, StreamExt};
-use tokio_stream::wrappers::WatchStream;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
@@ -38,8 +37,11 @@ impl OrderbookAggregator for AggregatorService {
         info!(peer = ?request.remote_addr(), "subscriber connected");
         // `None` values (no book published yet) are filtered out, so a client
         // that connects before the first exchange update simply waits.
-        let stream = WatchStream::new(self.summaries.clone())
-            .filter_map(|maybe| async move { maybe.map(Ok) });
+        let stream = self
+            .summaries
+            .clone()
+            .into_stream()
+            .filter_map(|maybe| async move { maybe.map(|arc| Summary::clone(&arc)).map(Ok) });
         Ok(Response::new(Box::pin(stream)))
     }
 }

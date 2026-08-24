@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use clap::Parser;
-use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use orderbook_aggregator::config::Config;
 use orderbook_aggregator::exchange::{binance::Binance, bitstamp::Bitstamp, run_feed};
 use orderbook_aggregator::grpc::AggregatorService;
+use orderbook_aggregator::handoff;
 use orderbook_aggregator::merger::run_merger;
 
 #[tokio::main]
@@ -24,9 +24,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::parse();
     info!(?config, "starting orderbook aggregator");
 
-    let (binance_tx, binance_rx) = watch::channel(None);
-    let (bitstamp_tx, bitstamp_rx) = watch::channel(None);
-    let (summary_tx, summary_rx) = watch::channel(None);
+    let (binance_tx, binance_rx) = handoff::channel(config.handoff);
+    let (bitstamp_tx, bitstamp_rx) = handoff::channel(config.handoff);
+    let (summary_tx, summary_rx) = handoff::channel(config.handoff);
 
     tokio::spawn(run_feed::<Binance>(config.symbol.clone(), binance_tx));
     tokio::spawn(run_feed::<Bitstamp>(config.symbol.clone(), bitstamp_tx));

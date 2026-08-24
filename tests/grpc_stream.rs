@@ -1,16 +1,16 @@
 //! End-to-end integration test: inject exchange snapshots into the pipeline
 //! (feeds → merger → gRPC server) and assert what a real tonic client
-//! receives, including a follow-up update.
+//! receives, including a follow-up update. Runs once per handoff backend.
 
 use std::time::Duration;
 
-use tokio::sync::watch;
 use tokio_stream::wrappers::TcpListenerStream;
 
 use orderbook_aggregator::exchange::{
     binance::Binance, bitstamp::Bitstamp, ExchangeFeed, FeedEvent,
 };
 use orderbook_aggregator::grpc::AggregatorService;
+use orderbook_aggregator::handoff::{self, Kind};
 use orderbook_aggregator::merger::run_merger;
 use orderbook_aggregator::proto::orderbook_aggregator_client::OrderbookAggregatorClient;
 use orderbook_aggregator::proto::Empty;
@@ -25,10 +25,19 @@ fn fixture_book<F: ExchangeFeed>(path: &str) -> BookSnapshot {
 }
 
 #[tokio::test]
-async fn streams_merged_summaries_to_grpc_client() {
-    let (binance_tx, binance_rx) = watch::channel(None);
-    let (bitstamp_tx, bitstamp_rx) = watch::channel(None);
-    let (summary_tx, summary_rx) = watch::channel(None);
+async fn streams_merged_summaries_watch() {
+    streams_merged_summaries(Kind::Watch).await;
+}
+
+#[tokio::test]
+async fn streams_merged_summaries_arcswap() {
+    streams_merged_summaries(Kind::ArcSwap).await;
+}
+
+async fn streams_merged_summaries(kind: Kind) {
+    let (binance_tx, binance_rx) = handoff::channel(kind);
+    let (bitstamp_tx, bitstamp_rx) = handoff::channel(kind);
+    let (summary_tx, summary_rx) = handoff::channel(kind);
     tokio::spawn(run_merger(
         binance_rx,
         bitstamp_rx,
@@ -46,8 +55,8 @@ async fn streams_merged_summaries_to_grpc_client() {
 
     let binance_book = fixture_book::<Binance>("tests/fixtures/binance_depth20.json");
     let bitstamp_book = fixture_book::<Bitstamp>("tests/fixtures/bitstamp_order_book.json");
-    binance_tx.send_replace(Some(binance_book.clone()));
-    bitstamp_tx.send_replace(Some(bitstamp_book.clone()));
+    binance_tx.send(Some(binance_book.clone()));
+    bitstamp_tx.send(Some(bitstamp_book.clone()));
 
     let mut client = OrderbookAggregatorClient::connect(format!("http://{addr}"))
         .await
@@ -84,7 +93,7 @@ async fn streams_merged_summaries_to_grpc_client() {
     let new_best = Px(improved.asks[0].price.0 - 1);
     improved.bids[0].price = new_best;
     improved.ensure_sorted();
-    binance_tx.send_replace(Some(improved));
+    binance_tx.send(Some(improved));
 
     let updated = tokio::time::timeout(Duration::from_secs(5), stream.message())
         .await
@@ -98,7 +107,7 @@ async fn streams_merged_summaries_to_grpc_client() {
     );
 
     // A disconnect (feed publishes None) withdraws that exchange entirely.
-    binance_tx.send_replace(None);
+    binance_tx.send(None);
     let without_binance = tokio::time::timeout(Duration::from_secs(5), stream.message())
         .await
         .expect("timed out waiting for post-disconnect summary")

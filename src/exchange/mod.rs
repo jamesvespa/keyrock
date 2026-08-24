@@ -3,8 +3,9 @@
 //! Each exchange implements [`ExchangeFeed`] (URL, optional subscribe
 //! handshake, frame parsing); [`run_feed`] provides the shared connect /
 //! read / reconnect-with-backoff loop. Parsed snapshots are published into a
-//! `tokio::sync::watch` channel: a single-slot, latest-value handoff, so a
-//! slow merger never causes a queue to build up behind a fast feed.
+//! latest-value handoff channel ([`crate::handoff`]): a single-slot,
+//! conflating handoff, so a slow merger never causes a queue to build up
+//! behind a fast feed.
 
 pub mod binance;
 pub mod bitstamp;
@@ -14,7 +15,6 @@ use std::time::Duration;
 use arrayvec::ArrayVec;
 use futures::{SinkExt, StreamExt};
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -24,8 +24,8 @@ use crate::types::{parse_fixed, BookSnapshot, Exchange, Level, Px, Qty, FEED_DEP
 
 /// Latest-snapshot channel from one exchange feed. `None` means "no live
 /// book" (not yet connected, or disconnected — never advertise stale levels).
-pub type FeedTx = watch::Sender<Option<BookSnapshot>>;
-pub type FeedRx = watch::Receiver<Option<BookSnapshot>>;
+pub type FeedTx = crate::handoff::Sender<BookSnapshot>;
+pub type FeedRx = crate::handoff::Receiver<BookSnapshot>;
 
 /// Outcome of parsing one websocket text frame.
 ///
@@ -71,7 +71,7 @@ pub async fn run_feed<F: ExchangeFeed>(symbol: String, tx: FeedTx) {
             Err(err) => warn!(exchange, %err, "feed error, reconnecting"),
         }
         // While disconnected our book is unknown: withdraw it from the merge.
-        tx.send_replace(None);
+        tx.send(None);
 
         if connected_at.elapsed() >= BACKOFF_RESET_AFTER {
             backoff = BACKOFF_INITIAL;
@@ -97,7 +97,7 @@ async fn connect_and_stream<F: ExchangeFeed>(
             Message::Text(text) => match F::parse(&text) {
                 Ok(FeedEvent::Book(mut snapshot)) => {
                     snapshot.ensure_sorted();
-                    tx.send_replace(Some(snapshot));
+                    tx.send(Some(snapshot));
                 }
                 Ok(FeedEvent::Ignore) => {}
                 Ok(FeedEvent::Reconnect) => {

@@ -1,25 +1,26 @@
 //! The merger task: single owner of "latest snapshot per exchange".
 //!
 //! Wakes on any feed change, merges the latest snapshots, and publishes the
-//! resulting proto `Summary` into an output `watch` channel that every gRPC
+//! resulting proto `Summary` into an output handoff channel that every gRPC
 //! subscriber streams from. Because both hops are latest-value channels, a
 //! burst of feed updates or a slow subscriber can never queue up stale books:
 //! consumers always see the newest state (bounded latency, which is the
 //! behaviour you want from a price feed).
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::error;
 
 use crate::exchange::FeedRx;
+use crate::handoff;
 use crate::merge::{merge, MergedBook};
 use crate::proto::{Level as ProtoLevel, Summary};
 use crate::types::{fixed_to_f64, BookSnapshot, SCALE};
 
-pub type SummaryTx = watch::Sender<Option<Summary>>;
-pub type SummaryRx = watch::Receiver<Option<Summary>>;
+pub type SummaryTx = handoff::Sender<Summary>;
+pub type SummaryRx = handoff::Receiver<Summary>;
 
 /// One feed input tracked by the merger.
 struct Feed {
@@ -40,11 +41,11 @@ impl Feed {
     }
 
     /// The feed's current book, unless it is closed or stale.
-    fn book(&self, now: Instant, staleness: Duration) -> Option<BookSnapshot> {
+    fn book(&self, now: Instant, staleness: Duration) -> Option<Arc<BookSnapshot>> {
         if self.closed || now.duration_since(self.updated_at) > staleness {
             return None;
         }
-        self.rx.borrow().clone()
+        self.rx.borrow()
     }
 }
 
@@ -75,7 +76,7 @@ pub async fn run_merger(a: FeedRx, b: FeedRx, out: SummaryTx, staleness: Duratio
 
         let now = Instant::now();
         let books = [feeds[0].book(now, staleness), feeds[1].book(now, staleness)];
-        let refs: Vec<&BookSnapshot> = books.iter().flatten().collect();
+        let refs: Vec<&BookSnapshot> = books.iter().flatten().map(|a| a.as_ref()).collect();
         let summary = to_summary(&merge(&refs));
 
         // Don't publish the empty book at startup — subscribers wait for real
@@ -84,16 +85,17 @@ pub async fn run_merger(a: FeedRx, b: FeedRx, out: SummaryTx, staleness: Duratio
         if last_published.is_none() && summary.bids.is_empty() && summary.asks.is_empty() {
             continue;
         }
-        // watch notifies on every send; skip no-op publishes so subscribers
-        // only wake on actual book changes (and staleness ticks stay silent).
+        // The handoff notifies on every send; skip no-op publishes so
+        // subscribers only wake on actual book changes (and staleness ticks
+        // stay silent).
         if last_published.as_ref() != Some(&summary) {
             last_published = Some(summary.clone());
-            out.send_replace(Some(summary));
+            out.send(Some(summary));
         }
     }
 }
 
-fn mark(feed: &mut Feed, res: Result<(), watch::error::RecvError>) {
+fn mark(feed: &mut Feed, res: Result<(), handoff::Closed>) {
     match res {
         Ok(()) => feed.updated_at = Instant::now(),
         Err(_) => feed.closed = true,
