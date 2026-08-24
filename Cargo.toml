@@ -19,6 +19,7 @@ name = "client"
 path = "src/bin/client.rs"
 
 [dependencies]
+arc-swap = "1"
 arrayvec = "0.7"
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
