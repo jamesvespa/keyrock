@@ -49,6 +49,10 @@ criterion = "0.5"
 name = "hot_path"
 harness = false
 
+[[bench]]
+name = "handoff"
+harness = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
