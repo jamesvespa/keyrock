@@ -13,15 +13,15 @@ flowchart LR
 
     subgraph SRV["server · one tokio process"]
         direction LR
-        subgraph INT["integer domain · u64 ticks ×1e-8 · no floats · no locks · no per-frame alloc"]
+        subgraph INT["integer domain · u64 ticks ×1e-8 · no floats · one Arc per frame"]
             direction LR
             FB["binance feed task<br/>parse → u64 · ≈2.9 µs<br/>reconnect + backoff"]
             FS["bitstamp feed task<br/>parse → u64 · ≈36 µs<br/>keeps best 20 of 100"]
-            WB(["watch · latest BookSnapshot"])
-            WS(["watch · latest BookSnapshot"])
+            WB(["handoff · latest BookSnapshot<br/>watch | arcswap"])
+            WS(["handoff · latest BookSnapshot<br/>watch | arcswap"])
             MG["merger task<br/>latest book per venue<br/>merge → top 10 · ≈66 ns<br/>spread · skip unchanged<br/>staleness watchdog"]
         end
-        WO(["watch · latest Summary"])
+        WO(["handoff · latest Summary<br/>watch | arcswap"])
         G["gRPC · tonic<br/>BookSummary → stream Summary"]
     end
 
@@ -46,8 +46,11 @@ flowchart LR
 ```
 
 Every hop is a single-writer task handing the latest value through a one-slot
-`tokio::sync::watch` channel; floats and per-update allocation exist only past
-the merger, at the proto boundary.
+conflating channel (`src/handoff.rs`) — `tokio::sync::watch` by default, or a
+lock-free-read `ArcSwap` + `Notify` cell with `--handoff arcswap`, both
+measured head-to-head below. Values travel as `Arc`s (one small allocation per
+published snapshot); floats and per-level allocation exist only past the
+merger, at the proto boundary.
 
 ## Running it
 
@@ -70,6 +73,7 @@ grpcurl -plaintext -d '{}' 127.0.0.1:50051 orderbook.OrderbookAggregator/BookSum
 | `--symbol` | `ethbtc` | pair symbol as used by both exchanges |
 | `--listen` | `127.0.0.1:50051` | gRPC listen address |
 | `--staleness-secs` | `10` | withdraw an exchange's book if it goes quiet this long |
+| `--handoff` | `watch` | latest-value channel implementation: `watch` or `arcswap` |
 
 Docker: `docker build -t orderbook-aggregator . && docker run -p 50051:50051 orderbook-aggregator`
 
@@ -115,8 +119,8 @@ materialised.
 ### Concurrency: single-writer tasks + conflating channels
 
 Every piece of state has exactly one writer — feed tasks own their connection,
-the merger owns "latest book per exchange" — and hand-offs use
-`tokio::sync::watch`, a single-slot *latest-value* channel:
+the merger owns "latest book per exchange" — and hand-offs use a single-slot
+*latest-value* channel (`src/handoff.rs`):
 
 - writers never block on slow readers;
 - a burst of updates or a slow gRPC subscriber conflates to the newest book
@@ -125,12 +129,29 @@ the merger owns "latest book per exchange" — and hand-offs use
   exists);
 - new subscribers receive the current book immediately on connect.
 
-There is no `Mutex`/`RwLock` in application code. To be precise rather than
-buzzwordy: `watch` internally uses a small, in practice uncontended lock; a
-fully lock-free handoff (`arc_swap::ArcSwap` + `Notify`) would be a drop-in
-swap behind the same interfaces, but the measurements below show the handoff is
-noise against microsecond-scale parsing and a 100 ms network cadence, so the
-simpler primitive wins until a profile says otherwise.
+There is no `Mutex`/`RwLock` in application code, and the channel itself comes
+in two flavours behind one interface (`src/handoff.rs`), selected at runtime
+with `--handoff`:
+
+- **`watch`** (default) — `tokio::sync::watch`: value and waiter list behind
+  the channel's small internal lock.
+- **`arcswap`** — `arc_swap::ArcSwapOption` + a version counter +
+  `tokio::sync::Notify`: reads are lock-free and the writer never contends
+  with readers on the data itself. To be precise rather than buzzwordy: the
+  *data handoff* is lock-free, but waking parked readers still goes through
+  `Notify`, which briefly locks its waiter list — the same class of lock
+  `watch` takes.
+
+Both were built and measured head-to-head (`cargo bench --bench handoff`, table
+below). Uncontended, `watch` is actually marginally faster — an uncontended
+lock is cheap, while `ArcSwap` pays a full-fence store plus its read-side
+bookkeeping — and cross-task wake latency is identical because it is dominated
+by the tokio scheduler, not the channel. `arcswap` pulls ahead only when one
+publish fans out to many subscribers (~16 % faster at 16, with tighter tail
+latency), where readers no longer touch a shared lock. Both are noise against
+microsecond-scale parsing and a 100 ms network cadence, so the simpler,
+idiomatic primitive stays the default — now because the measurements say so,
+not by assumption.
 
 The merger deduplicates: identical consecutive summaries (e.g. a deep-book
 change outside the top 10) are not re-published, so subscribers only wake for
@@ -164,6 +185,19 @@ microseconds — dwarfed by network transit and Binance's 100 ms snapshot
 cadence. The Bitstamp cost is dominated by scanning its ~15 KB frames; if that
 ever mattered, `simd-json` or the diff-stream approach would be the levers.
 
+The two handoff backends, measured through the production `Sender`/`Receiver`
+API with a realistic merged `Summary` payload (`cargo bench --bench handoff`,
+medians shown — wake numbers include the full tokio cross-task wake, which is
+what dominates them):
+
+| Benchmark | `watch` | `arcswap` |
+|---|---|---|
+| Publish, no parked reader | ~596 ns | ~699 ns |
+| Read latest (`borrow`) | ~22.5 ns | ~25.1 ns |
+| Cross-task wake round-trip | ~73.7 µs | ~74.9 µs |
+| Publish → 4 subscribers woken | ~76.3 µs | ~74.8 µs |
+| Publish → 16 subscribers woken | ~92.1 µs | ~77.5 µs |
+
 ## Testing
 
 ```sh
@@ -176,9 +210,14 @@ cargo clippy --all-targets -- -D warnings
   ordering (interleaving, price ties broken by larger amount, truncation to 10,
   one-sided/empty/crossed books), exchange frame parsing against **fixtures
   captured from the live exchanges**.
+- **Handoff** (`src/handoff.rs`): both channel backends against the same
+  semantic contract — current-value-on-subscribe, conflation to the newest
+  value, no lost wakeups under a 1000-send stress, and closed-on-drop parity
+  with `watch` (a final value sent just before the drop is still delivered).
 - **Integration** (`tests/grpc_stream.rs`): injects fixture books into the real
   pipeline (merger + tonic server over TCP) and asserts what a real gRPC client
-  streams — including update propagation and disconnect withdrawal.
+  streams — including update propagation and disconnect withdrawal. Runs once
+  per handoff backend.
 - CI runs fmt, clippy (warnings deny), tests, and a release build.
 
 ## Layout
@@ -187,11 +226,13 @@ cargo clippy --all-targets -- -D warnings
 proto/orderbook.proto      given gRPC schema
 src/types.rs               fixed-point Px/Qty, Level, BookSnapshot
 src/exchange/              feed trait + reconnect loop; binance.rs, bitstamp.rs
+src/handoff.rs             latest-value channel: watch + arcswap backends
 src/merge.rs               pure merge + spread (the most-tested code)
 src/merger.rs              merger task, proto conversion
-src/grpc.rs                tonic service over a WatchStream
+src/grpc.rs                tonic service streaming from the handoff
 src/bin/server.rs          wiring + CLI
 src/bin/client.rs          ratatui TUI / --once JSON client
-benches/hot_path.rs        criterion benchmarks
+benches/hot_path.rs        criterion benchmarks: parse + merge
+benches/handoff.rs         criterion benchmarks: watch vs arcswap
 tests/grpc_stream.rs       end-to-end integration test
 ```
