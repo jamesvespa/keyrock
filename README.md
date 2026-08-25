@@ -142,16 +142,24 @@ with `--handoff`:
   `Notify`, which briefly locks its waiter list — the same class of lock
   `watch` takes.
 
-Both were built and measured head-to-head (`cargo bench --bench handoff`, table
-below). Uncontended, `watch` is actually marginally faster — an uncontended
+The `watch` version came first — it is the idiomatic single-slot channel and
+it got the pipeline working end to end. The open question it left was its
+internal lock: every `borrow` takes it, so one publish fanning out to N
+subscribers serialises N reads against the writer. The `arcswap` backend was
+written to test that — an atomic pointer swap plus a version counter in
+place of the shared lock, so readers load the current `Arc` lock-free,
+without touching the writer's state at all. Both were kept behind one
+interface and measured head-to-head (`cargo bench --bench handoff`, table
+below) rather than chosen by intuition. The verdict: `arcswap` earns its
+keep only on wide fanout, so `watch` stays the default.
+
+Uncontended, `watch` is actually marginally faster — an uncontended
 lock is cheap, while `ArcSwap` pays a full-fence store plus its read-side
 bookkeeping — and cross-task wake latency is identical because it is dominated
 by the tokio scheduler, not the channel. `arcswap` pulls ahead only when one
 publish fans out to many subscribers (~16 % faster at 16, with tighter tail
 latency), where readers no longer touch a shared lock. Both are noise against
-microsecond-scale parsing and a 100 ms network cadence, so the simpler,
-idiomatic primitive stays the default — now because the measurements say so,
-not by assumption.
+microsecond-scale parsing and a 100 ms network cadence.
 
 The merger deduplicates: identical consecutive summaries (e.g. a deep-book
 change outside the top 10) are not re-published, so subscribers only wake for
