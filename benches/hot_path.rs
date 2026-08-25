@@ -5,24 +5,17 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 
 use orderbook_aggregator::exchange::{
-    binance::Binance, bitstamp::Bitstamp, ExchangeFeed, FeedEvent,
+    binance::Binance, bitstamp::Bitstamp, fixture_book, ExchangeFeed, BINANCE_FIXTURE,
+    BITSTAMP_FIXTURE,
 };
 use orderbook_aggregator::merge::merge;
-use orderbook_aggregator::types::BookSnapshot;
-
-fn book(text: &str, parse: fn(&str) -> Result<FeedEvent, serde_json::Error>) -> BookSnapshot {
-    match parse(text).unwrap() {
-        FeedEvent::Book(snap) => snap,
-        _ => panic!("fixture is not a book frame"),
-    }
-}
 
 fn benches(c: &mut Criterion) {
-    let binance_frame = std::fs::read_to_string("tests/fixtures/binance_depth20.json").unwrap();
-    let bitstamp_frame =
-        std::fs::read_to_string("tests/fixtures/bitstamp_order_book.json").unwrap();
-    let binance_book = book(&binance_frame, Binance::parse);
-    let bitstamp_book = book(&bitstamp_frame, Bitstamp::parse);
+    // The parse benches need the raw frame text; the merge bench only the books.
+    let binance_frame = std::fs::read_to_string(BINANCE_FIXTURE).unwrap();
+    let bitstamp_frame = std::fs::read_to_string(BITSTAMP_FIXTURE).unwrap();
+    let binance_book = fixture_book::<Binance>(BINANCE_FIXTURE);
+    let bitstamp_book = fixture_book::<Bitstamp>(BITSTAMP_FIXTURE);
 
     c.bench_function("parse_binance_depth20_frame", |b| {
         b.iter(|| Binance::parse(black_box(&binance_frame)).unwrap())

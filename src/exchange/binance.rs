@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn parses_depth_snapshot() {
-        let text = std::fs::read_to_string("tests/fixtures/binance_depth20.json").unwrap();
+        let text = std::fs::read_to_string(crate::exchange::BINANCE_FIXTURE).unwrap();
         let FeedEvent::Book(snap) = Binance::parse(&text).unwrap() else {
             panic!("expected a book event");
         };

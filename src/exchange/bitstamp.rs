@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn parses_order_book_event() {
-        let text = std::fs::read_to_string("tests/fixtures/bitstamp_order_book.json").unwrap();
+        let text = std::fs::read_to_string(crate::exchange::BITSTAMP_FIXTURE).unwrap();
         let FeedEvent::Book(snap) = Bitstamp::parse(&text).unwrap() else {
             panic!("expected a book event");
         };

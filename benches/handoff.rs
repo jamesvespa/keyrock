@@ -12,31 +12,20 @@ use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criteri
 use tokio::sync::mpsc;
 
 use orderbook_aggregator::exchange::{
-    binance::Binance, bitstamp::Bitstamp, ExchangeFeed, FeedEvent,
+    binance::Binance, bitstamp::Bitstamp, fixture_book, BINANCE_FIXTURE, BITSTAMP_FIXTURE,
 };
 use orderbook_aggregator::handoff::{self, Kind};
 use orderbook_aggregator::merge::merge;
 use orderbook_aggregator::merger::to_summary;
 use orderbook_aggregator::proto::Summary;
-use orderbook_aggregator::types::BookSnapshot;
 
 const KINDS: [(Kind, &str); 2] = [(Kind::Watch, "watch"), (Kind::ArcSwap, "arcswap")];
-
-fn book(text: &str, parse: fn(&str) -> Result<FeedEvent, serde_json::Error>) -> BookSnapshot {
-    match parse(text).unwrap() {
-        FeedEvent::Book(snap) => snap,
-        _ => panic!("fixture is not a book frame"),
-    }
-}
 
 /// The payload the real pipeline publishes: a top-10 merged `Summary` of the
 /// two fixture books (10+10 levels, one string per level).
 fn realistic_summary() -> Summary {
-    let binance_frame = std::fs::read_to_string("tests/fixtures/binance_depth20.json").unwrap();
-    let bitstamp_frame =
-        std::fs::read_to_string("tests/fixtures/bitstamp_order_book.json").unwrap();
-    let binance_book = book(&binance_frame, Binance::parse);
-    let bitstamp_book = book(&bitstamp_frame, Bitstamp::parse);
+    let binance_book = fixture_book::<Binance>(BINANCE_FIXTURE);
+    let bitstamp_book = fixture_book::<Bitstamp>(BITSTAMP_FIXTURE);
     to_summary(&merge(&[&binance_book, &bitstamp_book]))
 }
 

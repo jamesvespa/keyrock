@@ -7,22 +7,14 @@ use std::time::Duration;
 use tokio_stream::wrappers::TcpListenerStream;
 
 use orderbook_aggregator::exchange::{
-    binance::Binance, bitstamp::Bitstamp, ExchangeFeed, FeedEvent,
+    binance::Binance, bitstamp::Bitstamp, fixture_book, BINANCE_FIXTURE, BITSTAMP_FIXTURE,
 };
 use orderbook_aggregator::grpc::AggregatorService;
 use orderbook_aggregator::handoff::{self, Kind};
 use orderbook_aggregator::merger::run_merger;
 use orderbook_aggregator::proto::orderbook_aggregator_client::OrderbookAggregatorClient;
 use orderbook_aggregator::proto::Empty;
-use orderbook_aggregator::types::{BookSnapshot, Px};
-
-fn fixture_book<F: ExchangeFeed>(path: &str) -> BookSnapshot {
-    let text = std::fs::read_to_string(path).unwrap();
-    match F::parse(&text).unwrap() {
-        FeedEvent::Book(snap) => snap,
-        _ => panic!("fixture is not a book frame"),
-    }
-}
+use orderbook_aggregator::types::Px;
 
 #[tokio::test]
 async fn streams_merged_summaries_watch() {
@@ -53,8 +45,8 @@ async fn streams_merged_summaries(kind: Kind) {
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
 
-    let binance_book = fixture_book::<Binance>("tests/fixtures/binance_depth20.json");
-    let bitstamp_book = fixture_book::<Bitstamp>("tests/fixtures/bitstamp_order_book.json");
+    let binance_book = fixture_book::<Binance>(BINANCE_FIXTURE);
+    let bitstamp_book = fixture_book::<Bitstamp>(BITSTAMP_FIXTURE);
     binance_tx.send(Some(binance_book.clone()));
     bitstamp_tx.send(Some(bitstamp_book.clone()));
 

@@ -176,6 +176,23 @@ where
     deserializer.deserialize_seq(LevelsVisitor)
 }
 
+/// Captured websocket frames used by tests and benches (crate-root relative).
+#[doc(hidden)]
+pub const BINANCE_FIXTURE: &str = "tests/fixtures/binance_depth20.json";
+#[doc(hidden)]
+pub const BITSTAMP_FIXTURE: &str = "tests/fixtures/bitstamp_order_book.json";
+
+/// Parse a captured websocket frame from `path` into a [`BookSnapshot`].
+/// Test/bench helper; panics on any failure.
+#[doc(hidden)]
+pub fn fixture_book<F: ExchangeFeed>(path: &str) -> BookSnapshot {
+    let text = std::fs::read_to_string(path).expect("read fixture");
+    match F::parse(&text).expect("parse fixture") {
+        FeedEvent::Book(snap) => snap,
+        _ => panic!("fixture is not a book frame"),
+    }
+}
+
 /// Build a tagged [`BookSnapshot`] from raw parsed sides.
 pub fn snapshot_from(exchange: Exchange, bids: &[RawLevel], asks: &[RawLevel]) -> BookSnapshot {
     let mut snap = BookSnapshot::default();

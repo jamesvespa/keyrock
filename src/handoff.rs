@@ -135,24 +135,19 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// Owned stream of values: the current value is delivered immediately on
-    /// first poll if one was ever published, then every subsequent change
-    /// (conflated). Ends when the sender is dropped. `None` items ("no live
-    /// value") are passed through for the consumer to interpret.
+    /// Owned stream of values: the current state is delivered immediately on
+    /// first poll (`None` if nothing was ever published), then every
+    /// subsequent change (conflated). Ends when the sender is dropped. `None`
+    /// items ("no live value") are passed through for the consumer to
+    /// interpret. Both backends yield the same items for the same sends.
     pub fn into_stream(self) -> impl Stream<Item = Option<Arc<T>>> + Send
     where
         T: Send + Sync + 'static,
     {
         match self.0 {
-            // WatchStream yields the current value first, then changes; note
-            // it also yields the initial `None` of a never-sent channel,
-            // which the arcswap arm does not — indistinguishable to
-            // consumers, which skip `None`s anyway.
             ReceiverInner::Watch(rx) => Either::Left(WatchStream::new(rx)),
             ReceiverInner::ArcSwap(mut rx) => {
-                // Forget what this handle has seen so the first `changed()`
-                // resolves immediately if anything was ever published.
-                rx.seen = 0;
+                rx.mark_changed();
                 Either::Right(futures::stream::unfold(rx, |mut rx| async move {
                     rx.changed()
                         .await
@@ -172,6 +167,18 @@ struct Slot<T> {
     version: AtomicU64,
     notify: Notify,
     closed: AtomicBool,
+}
+
+impl<T> Slot<T> {
+    /// Load `closed` then `version` — in that order. `closed` is sticky and
+    /// stored (Release) after the final send's version bump, so observing it
+    /// guarantees the version load below sees that publish (delivered before
+    /// `Closed` — watch parity). The reverse order can swallow a final value
+    /// racing the sender drop; see `final_send_racing_drop_is_never_lost`.
+    fn state(&self) -> (bool, u64) {
+        let closed = self.closed.load(Ordering::Acquire);
+        (closed, self.version.load(Ordering::Acquire))
+    }
 }
 
 struct ArcSwapSender<T>(Arc<Slot<T>>);
@@ -209,23 +216,34 @@ impl<T> Clone for ArcSwapReceiver<T> {
 }
 
 impl<T> ArcSwapReceiver<T> {
+    /// Make the next [`changed`](Self::changed) resolve immediately with the
+    /// current state (the arcswap analogue of `watch::Receiver::mark_changed`).
+    fn mark_changed(&mut self) {
+        self.seen = self.slot.version.load(Ordering::Acquire).wrapping_sub(1);
+    }
+
     /// `notify_waiters` stores no permit and wakes only *currently
     /// registered* waiters, so the order here is load-bearing: register
     /// (`enable`) first, *then* check state. Any send that lands after our
     /// version load necessarily calls `notify_waiters` after our
     /// registration, so it cannot be lost.
     async fn changed(&mut self) -> Result<(), Closed> {
+        // Fast path: a publish is already pending — no waiter registration
+        // (and `closed` is irrelevant until everything sent was observed).
+        let version = self.slot.version.load(Ordering::Acquire);
+        if version != self.seen {
+            self.seen = version;
+            return Ok(());
+        }
         let mut notified = std::pin::pin!(self.slot.notify.notified());
         loop {
             notified.as_mut().enable();
-            let version = self.slot.version.load(Ordering::Acquire);
+            let (closed, version) = self.slot.state();
             if version != self.seen {
                 self.seen = version;
                 return Ok(());
             }
-            // Checked after `version`: a value sent just before the sender
-            // dropped is delivered before `Closed` (watch parity).
-            if self.slot.closed.load(Ordering::Acquire) {
+            if closed {
                 return Err(Closed);
             }
             notified.as_mut().await;
@@ -272,18 +290,8 @@ mod tests {
             let (tx, rx) = channel::<u32>(kind);
             tx.send(Some(7));
             let mut stream = Box::pin(rx.into_stream());
-            let first = timeout(WAIT, async {
-                loop {
-                    match stream.next().await {
-                        Some(Some(v)) => return *v,
-                        Some(None) => continue, // watch's initial None
-                        None => panic!("stream ended"),
-                    }
-                }
-            })
-            .await
-            .expect("timed out");
-            assert_eq!(first, 7, "{kind:?}");
+            let first = timeout(WAIT, stream.next()).await.expect("timed out");
+            assert_eq!(first.flatten().as_deref(), Some(&7), "{kind:?}");
         }
     }
 
@@ -334,6 +342,48 @@ mod tests {
             drop(tx);
             let last = timeout(WAIT, reader).await.expect("timed out").unwrap();
             assert_eq!(last, 1000, "{kind:?}: final value must always be observed");
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_yields_initial_none_before_first_send() {
+        // Both backends must agree: a stream over a never-sent channel
+        // yields the current state (`None`) once, then ends on sender drop.
+        for kind in BOTH {
+            let (tx, rx) = channel::<u32>(kind);
+            let mut stream = Box::pin(rx.into_stream());
+            let first = timeout(WAIT, stream.next()).await.expect("timed out");
+            assert_eq!(first, Some(None), "{kind:?}: initial state is 'no value'");
+            drop(tx);
+            let end = timeout(WAIT, stream.next()).await.expect("timed out");
+            assert!(end.is_none(), "{kind:?}: stream must end after drop");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn final_send_racing_drop_is_never_lost() {
+        // Regression smoke test (probabilistic, not a proof): the arcswap
+        // changed() used to load `version` before `closed`, so a value sent
+        // immediately before the sender dropped could be swallowed by
+        // Err(Closed) under this interleaving.
+        for kind in BOTH {
+            for _ in 0..100 {
+                let (tx, mut rx) = channel::<u32>(kind);
+                let reader = tokio::spawn(async move {
+                    let mut got = None;
+                    while rx.changed().await.is_ok() {
+                        got = rx.borrow().as_deref().copied();
+                    }
+                    got
+                });
+                // spawn_blocking: a distinct OS thread, so the send + drop
+                // truly race the parked reader.
+                tokio::task::spawn_blocking(move || tx.send(Some(42)))
+                    .await
+                    .unwrap();
+                let got = timeout(WAIT, reader).await.expect("timed out").unwrap();
+                assert_eq!(got, Some(42), "{kind:?}: final value lost at close");
+            }
         }
     }
 
