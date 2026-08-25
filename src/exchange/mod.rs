@@ -84,7 +84,7 @@ pub async fn run_feed<F: ExchangeFeed>(symbol: String, tx: FeedTx) {
 async fn connect_and_stream<F: ExchangeFeed>(
     symbol: &str,
     tx: &FeedTx,
-) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+) -> Result<(), Box<tokio_tungstenite::tungstenite::Error>> {
     let exchange = F::EXCHANGE.name();
     let (mut ws, _) = connect_async(F::ws_url(symbol)).await?;
     if let Some(msg) = F::subscribe_message(symbol) {
