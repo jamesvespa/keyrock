@@ -244,3 +244,21 @@ benches/hot_path.rs        criterion benchmarks: parse + merge
 benches/handoff.rs         criterion benchmarks: watch vs arcswap
 tests/grpc_stream.rs       end-to-end integration test
 ```
+
+## Future improvements
+
+The pipeline adds microseconds against a latency floor set by network transit
+and Binance's 100 ms snapshot cadence, so further work is ordered by what
+would actually move that floor:
+
+- **Diff streams** — Binance's `@depth` diff feed to break the 100 ms
+  cadence, at the cost of the REST bootstrap and sequence-number
+  resynchronisation deliberately avoided here.
+- **Faster Bitstamp parsing** — `simd-json` for its ~15 KB frames; the
+  ~36 µs parse is dominated by scanning them.
+- **Allocation-free publishing** — buffer pooling to remove the one small
+  `Arc` allocation per published snapshot.
+- **True HFT tier** — pinned threads instead of a work-stealing runtime,
+  busy-polling instead of scheduler wakeups (the ~74 µs wake round-trip is
+  scheduler-dominated), and kernel-bypass networking. A different
+  cost/benefit tier than a top-10 aggregate over public websockets needs.
